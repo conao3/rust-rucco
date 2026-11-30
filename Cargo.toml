@@ -9,7 +9,7 @@ repository = "https://github.com/conao3/rust-rucco"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 once_cell = "1.21.4"
 regex = "1.13.2"
 rustyline = "19.0.0"
