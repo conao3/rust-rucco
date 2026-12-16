@@ -1,138 +1,152 @@
-use crate::types;
+use crate::types::{self, RuccoReaderErr};
 
-static INT_PATTERN: once_cell::sync::Lazy<regex::Regex> =
-    once_cell::sync::Lazy::new(|| regex::Regex::new(r"^([+-]?[0-9]+)(?:[ ();]|$)").unwrap());
-static FLOAT_PATTERN: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
-    regex::Regex::new(r"^([+-]?[0-9]*\.[0-9]+)(?:[ ();]|$)").unwrap()
-});
-static SYMBOL_PATTERN: once_cell::sync::Lazy<regex::Regex> =
-    once_cell::sync::Lazy::new(|| regex::Regex::new(r"^[^ ();]+").unwrap());
+const MAX_NESTING_DEPTH: usize = 128;
 
 pub struct Reader<'a> {
     input: &'a str,
     arena: &'a mut types::RuccoArena,
 }
 
-impl Reader<'_> {
-    pub fn new<'a>(input: &'a str, arena: &'a mut types::RuccoArena) -> Reader<'a> {
-        Reader { input, arena }
+fn is_delimiter(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '(' | ')' | '\'' | ';')
+}
+
+fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(input: &'a str, arena: &'a mut types::RuccoArena) -> Self {
+        Self { input, arena }
     }
 
-    fn skip_whitespace(&mut self) {
-        self.input = self.input.trim_start();
+    fn skip_trivia(&mut self) {
+        loop {
+            self.input = self.input.trim_start();
+            let Some(comment) = self.input.strip_prefix(';') else {
+                return;
+            };
+            self.input = &comment[comment.find(['\r', '\n']).unwrap_or(comment.len())..];
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.input.chars().next()
+    }
+
+    fn at_dot(&self) -> bool {
+        self.input
+            .strip_prefix('.')
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(is_delimiter))
     }
 
     fn read_atom(&mut self) -> anyhow::Result<types::RuccoExpRef> {
-        self.skip_whitespace();
+        let end = self.input.find(is_delimiter).unwrap_or(self.input.len());
+        let (token, rest) = self.input.split_at(end);
+        self.input = rest;
 
-        if let Some(m) = INT_PATTERN.captures(self.input) {
-            let s = m.get(1).unwrap().as_str();
-            let i = s.parse::<i64>().unwrap();
-            self.input = &self.input[s.len()..];
+        let digits = token.strip_prefix(['+', '-']).unwrap_or(token);
+        let invalid_number = || RuccoReaderErr::InvalidNumber {
+            token: token.to_string(),
+        };
 
-            return Ok(self.arena.alloc(i.into()));
+        if is_digits(digits) {
+            let n = token.parse::<i64>().map_err(|_| invalid_number())?;
+            return Ok(self.arena.alloc(n.into()));
+        }
+        if digits.split_once('.').is_some_and(|(whole, fraction)| {
+            (whole.is_empty() || is_digits(whole)) && is_digits(fraction)
+        }) {
+            let n = token.parse::<f64>().map_err(|_| invalid_number())?;
+            if !n.is_finite() {
+                return Err(invalid_number().into());
+            }
+            return Ok(self.arena.alloc(n.into()));
         }
 
-        if let Some(m) = FLOAT_PATTERN.captures(self.input) {
-            let s = m.get(1).unwrap().as_str();
-            let f = s.parse::<f64>().unwrap();
-            self.input = &self.input[s.len()..];
-
-            return Ok(self.arena.alloc(f.into()));
-        }
-
-        if let Some(m) = SYMBOL_PATTERN.captures(self.input) {
-            let s = m.get(0).unwrap().as_str();
-            self.input = &self.input[s.len()..];
-            return Ok(self.arena.alloc_symbol(s));
-        }
-
-        unreachable!()
+        Ok(self.arena.alloc_symbol(token))
     }
 
-    fn read_cons(&mut self) -> anyhow::Result<types::RuccoExpRef> {
-        self.input = &self.input[1..]; // skip '('
+    fn read_cons(&mut self, depth: usize) -> anyhow::Result<types::RuccoExpRef> {
+        self.input = &self.input[1..]; // Skip '('.
+        let mut head = Vec::new();
 
-        self.skip_whitespace();
-        match self.input.chars().next() {
-            None => anyhow::bail!(types::RuccoReaderErr::UnexpectedEof),
-            Some(')') => {
-                self.input = &self.input[1..]; // skip ')'
-                Ok(self.arena.alloc_symbol("nil"))
-            }
-            Some(_) => {
-                let car = self.read()?;
-                let mut cur = types::alloc!(self.arena, [car]);
-                let mut cur_ptr = cur
-                    .upgrade()
-                    .ok_or(types::RuccoRuntimeErr::InvalidReference)?;
-
-                let res = cur.clone();
-                let mut prev = cur.clone();
-                loop {
-                    self.skip_whitespace();
-                    match self.input.chars().next() {
-                        None => anyhow::bail!(types::RuccoReaderErr::UnexpectedEof),
+        let mut tail = loop {
+            self.skip_trivia();
+            match self.peek() {
+                None => return Err(RuccoReaderErr::UnexpectedEof.into()),
+                Some(')') => {
+                    self.input = &self.input[1..];
+                    break self.arena.alloc_symbol("nil");
+                }
+                Some('.') if self.at_dot() => {
+                    if head.is_empty() {
+                        return Err(RuccoReaderErr::UnexpectedChar { char: '.' }.into());
+                    }
+                    self.input = &self.input[1..];
+                    let tail = self.read_at_depth(depth + 1)?;
+                    self.skip_trivia();
+                    match self.peek() {
                         Some(')') => {
-                            self.input = &self.input[1..]; // skip ')'
-                            break;
+                            self.input = &self.input[1..];
+                            break tail;
                         }
-                        Some('.') => {
-                            self.input = &self.input[1..]; // skip '.'
-                            let cdr = self.read()?;
-
-                            self.skip_whitespace();
-                            match self.input.chars().next() {
-                                None => anyhow::bail!(types::RuccoReaderErr::UnexpectedEof),
-                                Some(')') => {
-                                    self.input = &self.input[1..]; // skip ')'
-                                    cur_ptr.borrow_mut().setcdr(&cdr)?;
-                                    break;
-                                }
-                                Some(char) => {
-                                    anyhow::bail!(types::RuccoReaderErr::UnexpectedChar { char })
-                                }
-                            }
-                        }
-                        Some(_) => {
-                            let car = self.read()?;
-                            cur = types::alloc!(self.arena, [car]);
-                            cur_ptr = cur
-                                .upgrade()
-                                .ok_or(types::RuccoRuntimeErr::InvalidReference)?;
-
-                            let prev_ptr = prev
-                                .upgrade()
-                                .ok_or(types::RuccoRuntimeErr::InvalidReference)?;
-                            prev_ptr.borrow_mut().setcdr(&cur)?;
-                            prev = cur;
-                        }
+                        Some(char) => return Err(RuccoReaderErr::UnexpectedChar { char }.into()),
+                        None => return Err(RuccoReaderErr::UnexpectedEof.into()),
                     }
                 }
-                Ok(res)
+                Some(_) => head.push(self.read_at_depth(depth + 1)?),
             }
+        };
+
+        for car in head.into_iter().rev() {
+            tail = self.arena.alloc((car, tail).into());
         }
+        Ok(tail)
     }
 
+    /// Read one form, leaving any subsequent forms available for the next call.
     pub fn read(&mut self) -> anyhow::Result<types::RuccoExpRef> {
-        self.skip_whitespace();
-        let c = self
-            .input
-            .chars()
-            .next()
-            .ok_or(types::RuccoReaderErr::UnexpectedEof)?;
+        self.read_at_depth(0)
+    }
 
-        match c {
-            '\'' => {
-                self.input = &self.input[1..]; // skip '\''
+    pub(crate) fn read_complete(&mut self) -> anyhow::Result<types::RuccoExpRef> {
+        self.skip_trivia();
+        if self.input.is_empty() {
+            return Err(types::RuccoReplErr::EmptyInput.into());
+        }
+        let exp = self.read()?;
+        self.skip_trivia();
+        if self.peek() == Some(')') {
+            return Err(RuccoReaderErr::UnexpectedChar { char: ')' }.into());
+        }
+        if !self.input.is_empty() {
+            return Err(RuccoReaderErr::TrailingInput.into());
+        }
+        Ok(exp)
+    }
+
+    fn read_at_depth(&mut self, depth: usize) -> anyhow::Result<types::RuccoExpRef> {
+        if depth > MAX_NESTING_DEPTH {
+            return Err(RuccoReaderErr::NestingLimit {
+                limit: MAX_NESTING_DEPTH,
+            }
+            .into());
+        }
+        self.skip_trivia();
+
+        match self.peek() {
+            None => Err(RuccoReaderErr::UnexpectedEof.into()),
+            Some('\'') => {
+                self.input = &self.input[1..];
                 let quote = self.arena.alloc_symbol("quote");
-                let exp = self.read()?;
-
+                let exp = self.read_at_depth(depth + 1)?;
                 Ok(types::alloc!(self.arena, [quote, exp]))
             }
-            '(' => self.read_cons(),
-            ')' => Err(anyhow::anyhow!(types::RuccoReaderErr::UnexpectedEof)),
-            _ => self.read_atom(),
+            Some('(') => self.read_cons(depth),
+            Some(')') => Err(RuccoReaderErr::UnexpectedChar { char: ')' }.into()),
+            Some('.') if self.at_dot() => Err(RuccoReaderErr::UnexpectedChar { char: '.' }.into()),
+            Some(_) => self.read_atom(),
         }
     }
 }
@@ -287,5 +301,118 @@ mod tests {
         let exp_ = reader.read().unwrap();
         let exp_ptr = exp_.upgrade().unwrap();
         assert_eq!(*exp_ptr.borrow().to_string(), "(quote a)".to_string());
+    }
+
+    fn read_print(input: &str) -> String {
+        let mut arena = types::RuccoArena::default();
+        let form = Reader::new(input, &mut arena).read_complete().unwrap();
+        form.upgrade().unwrap().borrow().to_string()
+    }
+
+    #[test]
+    fn whitespace_comments_and_unicode_are_delimited_consistently() {
+        assert_eq!(
+            read_print("; ignored )\n(1\t2\r\n α\u{2003}β; ignored (\r3)"),
+            "(1 2 α β 3)"
+        );
+        assert_eq!(
+            read_print("'; comment after quote\nélan ; trailing comment"),
+            "(quote élan)"
+        );
+        assert_eq!(
+            read_print("(1; tail on next line\n . ; comment\n 2)"),
+            "(1 . 2)"
+        );
+    }
+
+    #[test]
+    fn standalone_dot_does_not_capture_decimal_numbers_or_symbol_prefixes() {
+        assert_eq!(
+            read_print("(1 .5 -.25 +.125 .name 1.0)"),
+            "(1 0.5 -0.25 0.125 .name 1.0)"
+        );
+        assert_eq!(read_print("(1 .(2 3))"), "(1 2 3)");
+        assert_eq!(read_print("(1 . nil)"), "(1)");
+        assert_eq!(read_print("()"), "nil");
+    }
+
+    #[test]
+    fn malformed_lists_and_extra_input_are_distinguished_from_incomplete_forms() {
+        let mut arena = types::RuccoArena::default();
+        for (input, unexpected) in [
+            (")", ')'),
+            (".", '.'),
+            ("(. 1)", '.'),
+            ("(a .)", ')'),
+            ("(a . b c)", 'c'),
+            ("(a))", ')'),
+        ] {
+            let err = Reader::new(input, &mut arena).read_complete().unwrap_err();
+            assert!(
+                matches!(err.downcast_ref(), Some(RuccoReaderErr::UnexpectedChar { char }) if *char == unexpected),
+                "{input}: {err}"
+            );
+        }
+        for input in ["(", "'", "(1 . ; waiting for a tail"] {
+            let err = Reader::new(input, &mut arena).read_complete().unwrap_err();
+            assert!(
+                matches!(err.downcast_ref(), Some(RuccoReaderErr::UnexpectedEof)),
+                "{input}: {err}"
+            );
+        }
+        let err = Reader::new("1 two", &mut arena)
+            .read_complete()
+            .unwrap_err();
+        assert!(matches!(
+            err.downcast_ref(),
+            Some(RuccoReaderErr::TrailingInput)
+        ));
+        let err = Reader::new("\t; nothing to compile", &mut arena)
+            .read_complete()
+            .unwrap_err();
+        assert!(err.is::<types::RuccoReplErr>());
+    }
+
+    #[test]
+    fn numeric_literals_handle_integer_bounds_and_report_overflow() {
+        assert_eq!(read_print("-9223372036854775808"), "-9223372036854775808");
+        assert_eq!(read_print("+9223372036854775807"), "9223372036854775807");
+        let mut arena = types::RuccoArena::default();
+        for input in [
+            "9223372036854775808".to_string(),
+            format!("{}.5", "9".repeat(310)),
+        ] {
+            let err = Reader::new(&input, &mut arena).read().unwrap_err();
+            assert!(
+                matches!(err.downcast_ref(), Some(RuccoReaderErr::InvalidNumber { token }) if *token == input)
+            );
+        }
+    }
+
+    #[test]
+    fn nested_forms_beyond_the_reader_limit_return_an_error() {
+        let input = format!("{}1", "'".repeat(MAX_NESTING_DEPTH + 1));
+        let mut arena = types::RuccoArena::default();
+        let err = Reader::new(&input, &mut arena).read().unwrap_err();
+        assert!(
+            matches!(err.downcast_ref(), Some(RuccoReaderErr::NestingLimit { limit }) if *limit == MAX_NESTING_DEPTH)
+        );
+    }
+
+    #[test]
+    fn read_still_supports_consuming_one_form_at_a_time() {
+        let mut arena = types::RuccoArena::default();
+        let mut reader = Reader::new("1; comment\n'foo", &mut arena);
+        let first = reader.read().unwrap();
+        let second = reader.read().unwrap();
+        assert_eq!(first.upgrade().unwrap().borrow().to_string(), "1");
+        assert_eq!(
+            second.upgrade().unwrap().borrow().to_string(),
+            "(quote foo)"
+        );
+        assert!(matches!(
+            reader.read().unwrap_err().downcast_ref(),
+            Some(RuccoReaderErr::UnexpectedEof)
+        ));
     }
 }

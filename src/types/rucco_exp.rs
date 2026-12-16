@@ -19,21 +19,27 @@ impl std::fmt::Display for RuccoExp {
         match self {
             RuccoExp::Atom(e) => write!(f, "{}", e),
             RuccoExp::Cons { .. } => {
-                let mut lst: Vec<String> = Vec::new();
-
-                for (car, cdr) in self.cons_iter_ptr().unwrap() {
-                    lst.push(format!("{}", car.borrow()));
-                    match &*cdr.borrow() {
-                        RuccoExp::Atom(RuccoAtom::Symbol(s)) if s == "nil" => {}
-                        RuccoExp::Atom(_) => {
-                            lst.push(".".to_string());
-                            lst.push(format!("{}", cdr.borrow()));
+                f.write_str("(")?;
+                for (i, (car, cdr)) in self.cons_iter().map_err(|_| std::fmt::Error)?.enumerate() {
+                    if i > 0 {
+                        f.write_str(" ")?;
+                    }
+                    if let Some(car) = car.upgrade() {
+                        write!(f, "{}", car.borrow())?;
+                    } else {
+                        f.write_str("#<invalid-reference>")?;
+                    }
+                    if let Some(cdr) = cdr.upgrade() {
+                        match &*cdr.borrow() {
+                            RuccoExp::Atom(RuccoAtom::Symbol(s)) if s == "nil" => {}
+                            RuccoExp::Atom(atom) => write!(f, " . {atom}")?,
+                            RuccoExp::Cons { .. } => {}
                         }
-                        RuccoExp::Cons { .. } => (),
+                    } else {
+                        f.write_str(" . #<invalid-reference>")?;
                     }
                 }
-
-                write!(f, "({})", lst.join(" "))
+                f.write_str(")")
             }
         }
     }
@@ -52,25 +58,19 @@ impl PartialEq for RuccoExp {
                     car: car2,
                     cdr: cdr2,
                 },
-            ) => match || -> anyhow::Result<bool> {
-                let car1_rc = car1.upgrade().ok_or(RuccoRuntimeErr::InvalidReference)?;
-                let car2_rc = car2.upgrade().ok_or(RuccoRuntimeErr::InvalidReference)?;
-                let cdr1_rc = cdr1.upgrade().ok_or(RuccoRuntimeErr::InvalidReference)?;
-                let cdr2_rc = cdr2.upgrade().ok_or(RuccoRuntimeErr::InvalidReference)?;
-
-                let car1_ = car1_rc.borrow();
-                let car2_ = car2_rc.borrow();
-                let cdr1_ = cdr1_rc.borrow();
-                let cdr2_ = cdr2_rc.borrow();
-
-                Ok(*car1_ == *car2_ && *cdr1_ == *cdr2_)
-            }() {
-                Ok(e) => e,
-                Err(e) => {
-                    eprintln!("{}", e);
-                    false
-                }
-            },
+            ) => {
+                let (Some(car1), Some(car2), Some(cdr1), Some(cdr2)) = (
+                    car1.upgrade(),
+                    car2.upgrade(),
+                    cdr1.upgrade(),
+                    cdr2.upgrade(),
+                ) else {
+                    return false;
+                };
+                let (car1, car2, cdr1, cdr2) =
+                    (car1.borrow(), car2.borrow(), cdr1.borrow(), cdr2.borrow());
+                *car1 == *car2 && *cdr1 == *cdr2
+            }
             _ => false,
         }
     }
@@ -210,15 +210,10 @@ impl RuccoExp {
 
         let nil_ptr = nil_exp.upgrade().ok_or(RuccoRuntimeErr::InvalidReference)?;
 
-        let lst = args
-            .into_iter()
-            .chain(std::iter::repeat(nil_ptr))
-            .take(M)
-            .collect::<Vec<_>>()
-            .try_into()
-            .expect("should be same length");
-
-        Ok(lst)
+        let mut args = args.into_iter();
+        Ok(std::array::from_fn(|_| {
+            args.next().unwrap_or_else(|| nil_ptr.clone())
+        }))
     }
 }
 
@@ -236,13 +231,8 @@ impl Iterator for ConsIter {
         let car = self.car.take()?;
         let cdr = self.cdr.take()?;
 
-        let cdr_ptr = cdr.upgrade().expect("valid reference");
-        match &*cdr_ptr.borrow() {
-            RuccoExp::Atom(_) => {
-                self.car = None;
-                self.cdr = None;
-            }
-            RuccoExp::Cons { car, cdr } => {
+        if let Some(cdr_ptr) = cdr.upgrade() {
+            if let RuccoExp::Cons { car, cdr } = &*cdr_ptr.borrow() {
                 self.car = Some(car.clone());
                 self.cdr = Some(cdr.clone());
             }
@@ -289,26 +279,37 @@ impl RuccoExp {
     }
 
     pub fn iter(&self) -> anyhow::Result<Iter> {
+        if matches!(self, RuccoExp::Atom(RuccoAtom::Symbol(s)) if s == "nil") {
+            return Ok(Iter(ConsIter {
+                car: None,
+                cdr: None,
+            }));
+        }
         Ok(Iter(self.cons_iter()?))
     }
 
     pub fn cons_iter_ptr(
         &self,
     ) -> anyhow::Result<impl Iterator<Item = (RuccoExpRefStrong, RuccoExpRefStrong)>> {
-        Ok(self.cons_iter()?.map(|(car, cdr)| {
-            (
-                car.upgrade().expect("valid reference"),
-                cdr.upgrade().expect("valid reference"),
-            )
-        }))
+        let cells = self
+            .cons_iter()?
+            .map(|(car, cdr)| {
+                Ok((
+                    car.upgrade().ok_or(RuccoRuntimeErr::InvalidReference)?,
+                    cdr.upgrade().ok_or(RuccoRuntimeErr::InvalidReference)?,
+                ))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(cells.into_iter())
     }
 
     pub fn iter_ptr(
         &self,
     ) -> anyhow::Result<impl Iterator<Item = anyhow::Result<RuccoExpRefStrong>>> {
-        Ok(self.iter()?.map(|x| match x {
-            Ok(x) => Ok(x.upgrade().expect("valid reference")),
-            Err(e) => Err(e),
+        Ok(self.iter()?.map(|item| {
+            item?
+                .upgrade()
+                .ok_or_else(|| RuccoRuntimeErr::InvalidReference.into())
         }))
     }
 }
@@ -336,7 +337,7 @@ impl RuccoExp {
     ///
     /// let v1 = arena.alloc(42.into());
     /// let e2_ptr = e2.upgrade().unwrap();
-    /// e2_ptr.borrow_mut().setcar(&v1);
+    /// e2_ptr.borrow_mut().setcar(&v1).unwrap();
     /// assert_eq!(e3.upgrade().unwrap().borrow().to_string(), "(3 42 1)");
     /// ```
     pub fn setcar<'a>(&mut self, car: &'a RuccoExpRef) -> anyhow::Result<&'a RuccoExpRef> {
@@ -376,7 +377,7 @@ impl RuccoExp {
     ///
     /// let v1 = arena.alloc(42.into());
     /// let e2_ptr = e2.upgrade().unwrap();
-    /// e2_ptr.borrow_mut().setcdr(&v1);
+    /// e2_ptr.borrow_mut().setcdr(&v1).unwrap();
     /// assert_eq!(e3.upgrade().unwrap().borrow().to_string(), "(3 2 . 42)");
     /// ```
     pub fn setcdr<'a>(&mut self, cdr: &'a RuccoExpRef) -> anyhow::Result<&'a RuccoExpRef> {
@@ -434,6 +435,25 @@ mod tests {
         assert_eq!(*iter.next().unwrap().unwrap().borrow(), 2.into());
         assert_eq!(*iter.next().unwrap().unwrap().borrow(), 1.into());
         assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn iterators_report_dangling_references() {
+        let mut arena = RuccoArena::default();
+        let one = arena.alloc(1.into());
+        let nil = arena.alloc_symbol("nil");
+        for cons in [
+            RuccoExp::from((Weak::new(), nil)),
+            RuccoExp::from((one, Weak::new())),
+        ] {
+            let err = cons.iter_ptr().unwrap().next().unwrap().unwrap_err();
+            assert!(matches!(
+                err.downcast_ref(),
+                Some(RuccoRuntimeErr::InvalidReference)
+            ));
+            assert!(cons.cons_iter_ptr().is_err());
+            assert!(cons.to_string().contains("#<invalid-reference>"));
+        }
     }
 
     #[test]

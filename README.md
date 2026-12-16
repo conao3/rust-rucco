@@ -12,14 +12,14 @@ A Common Lisp implementation written in Rust.
 
 ## Overview
 
-rucco is an experimental Common Lisp interpreter built from scratch in Rust. It features an interactive REPL, arena-based memory management, and a modular architecture consisting of a reader, compiler, and type system.
+rucco is an experimental reader and compiler for a small subset of Common Lisp. Its REPL prints SECD-style instructions; it does not execute them.
 
 ## Features
 
-- Interactive REPL with command history
+- Interactive REPL with command history and multiline input
 - Arena-based memory management for efficient allocation
-- S-expression reader with support for cons cells and atoms
-- Proper list and dotted pair notation
+- S-expression reader with support for integers, decimal floats, symbols, lists, dotted pairs, and semicolon line comments
+- Compiler support for numbers, `nil`, `t`, `quote` (including `'` shorthand), and two- or three-argument `if`
 
 ## Installation
 
@@ -47,7 +47,28 @@ Or run the compiled binary:
 ./target/release/rucco
 ```
 
-You will see the `rucco>` prompt where you can enter Lisp expressions.
+Enter one form at the `rucco>` prompt. An unfinished form continues on
+the next line at the `....>` prompt. Blank and comment-only submissions do
+not exit the REPL. Ctrl+C clears a pending form; Ctrl+C or Ctrl+D at the
+main prompt exits.
+
+```text
+rucco> (if t
+....>   '(a . b) ; then branch
+....>   nil)
+((ldc t) (sel ((ldc (a . b)) (join)) ((ldc nil) (join))) (stop))
+```
+
+You can also pipe input to the REPL. Piped input does not print prompts or
+access interactive history.
+
+## Development
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
 
 ## Project Structure
 
@@ -55,7 +76,7 @@ You will see the `rucco>` prompt where you can enter Lisp expressions.
 src/
   main.rs       # REPL entry point
   lib.rs        # Library exports
-  core.rs       # Read-eval-print implementation
+  core.rs       # Read-compile-print implementation
   reader.rs     # S-expression parser
   compiler.rs   # Expression compiler
   types/        # Type definitions
@@ -67,7 +88,7 @@ src/
 
 ## Requirements
 
-- Rust 2021 edition or later
+- A recent stable Rust toolchain (tested with Rust 1.100.1).
 
 ## License
 

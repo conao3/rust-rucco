@@ -2,17 +2,26 @@ use super::RuccoExp;
 
 #[derive(thiserror::Error, Debug)]
 pub enum RuccoReplErr {
-    #[error("EmptyInput")]
+    #[error("No form to compile")]
     EmptyInput,
 }
 
 #[derive(thiserror::Error, Debug)]
 pub enum RuccoReaderErr {
-    #[error("UnexpectedEof")]
+    #[error("Unexpected end of input")]
     UnexpectedEof,
 
-    #[error("UnexpectedChar")]
+    #[error("Unexpected character {char:?}")]
     UnexpectedChar { char: char },
+
+    #[error("Expected one form, found trailing input")]
+    TrailingInput,
+
+    #[error("Numeric literal is out of range: {token}")]
+    InvalidNumber { token: String },
+
+    #[error("Forms may not nest more than {limit} levels deep")]
+    NestingLimit { limit: usize },
 }
 
 #[derive(Debug)]
@@ -68,23 +77,23 @@ impl From<&RuccoExp> for RuccoActualDataType {
 
 #[derive(thiserror::Error, Debug)]
 pub enum RuccoRuntimeErr {
-    #[error("VoidVariable")]
+    #[error("Undefined variable: {name}")]
     VoidVariable { name: String },
 
-    #[error("VoidFunction")]
+    #[error("Unsupported form: {name}")]
     VoidFunction { name: String },
 
-    #[error("InvalidReference")]
+    #[error("Invalid expression reference")]
     InvalidReference,
 
-    #[error("WrongTypeArgument")]
+    #[error("{name}: expected {expected:?}, got {}", actual.value)]
     WrongTypeArgument {
         name: String,
         expected: RuccoDataType,
         actual: RuccoActualDataType,
     },
 
-    #[error("WrongNumberOfArguments")]
+    #[error("{name}: wrong number of arguments (expected {expected:?}, got {actual})")]
     WrongNumberOfArguments {
         name: String,
         expected: (usize, usize),

@@ -9,9 +9,10 @@ pub fn read(buf: &str, arena: &mut types::RuccoArena) -> anyhow::Result<types::R
     reader.read()
 }
 
+/// Compile a form. The environment is reserved for a future evaluator.
 pub fn eval(
     exp: &types::RuccoExpRef,
-    env: &mut RuccoEnv,
+    _env: &mut RuccoEnv,
     arena: &mut types::RuccoArena,
 ) -> anyhow::Result<types::RuccoExpRef> {
     compiler::compile(exp, arena)
@@ -22,7 +23,7 @@ pub fn print(buf: &str) -> String {
 }
 
 pub fn rep(buf: &str, env: &mut RuccoEnv, arena: &mut types::RuccoArena) -> anyhow::Result<String> {
-    let exp = read(buf, arena)?;
+    let exp = reader::Reader::new(buf, arena).read_complete()?;
     let exp = eval(&exp, env, arena)?;
     Ok(print(
         &exp.upgrade()

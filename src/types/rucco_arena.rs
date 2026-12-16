@@ -3,6 +3,7 @@ use super::rucco_exp::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[derive(Default)]
 pub struct RuccoArena {
     arena: Vec<RuccoExpRefStrong>,
     symbols: std::collections::HashMap<String, RuccoExpRef>,
@@ -51,15 +52,6 @@ macro_rules! alloc {
 }
 
 pub(crate) use alloc;
-
-impl Default for RuccoArena {
-    fn default() -> Self {
-        Self {
-            arena: Vec::with_capacity(10000),
-            symbols: std::collections::HashMap::new(),
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

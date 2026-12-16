@@ -11,7 +11,9 @@ impl std::fmt::Display for RuccoAtom {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             RuccoAtom::Int(e) => write!(f, "{}", e),
-            RuccoAtom::Float(e) => write!(f, "{}", e),
+            // Preserve the distinction between integral floats and integer literals.
+            RuccoAtom::Float(e) if e.fract() == 0.0 => write!(f, "{e:.1}"),
+            RuccoAtom::Float(e) => write!(f, "{e}"),
             RuccoAtom::Symbol(e) => write!(f, "{}", e),
         }
     }
