@@ -1,99 +1,49 @@
 <p align="center"><img src="docs/assets/banner.png" alt="rucco: An early Common Lisp reader and compiler in Rust with a REPL" width="880"></p>
-
 <p align="center"><strong>An early Common Lisp reader and compiler in Rust with a REPL</strong></p>
-
-<p align="center"><a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/rust-rucco" alt="License"></a> <a href="https://github.com/conao3/rust-rucco/stargazers"><img src="https://img.shields.io/github/stars/conao3/rust-rucco?style=flat" alt="GitHub stars"></a></p>
-
-<p align="center"><a href="#installation">Installation</a> | <a href="#usage">Usage</a> | <a href="#license">License</a></p>
-
+<p align="center"><a href="https://crates.io/crates/rucco"><img src="https://img.shields.io/crates/v/rucco" alt="crates.io"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/rust-rucco" alt="License"></a> <a href="https://github.com/conao3/rust-rucco/stargazers"><img src="https://img.shields.io/github/stars/conao3/rust-rucco?style=flat" alt="GitHub stars"></a></p>
+<p align="center"><a href="#quick-start">Quick start</a> | <a href="#language-subset">Language subset</a> | <a href="#license">License</a></p>
 <h1>rucco</h1>
 
-A Common Lisp implementation written in Rust.
+Studying how Lisp S-expressions lower into virtual machine bytecode is easiest when you can inspect the emitted instructions interactively. `rucco` is an experimental Common Lisp reader and SECD bytecode compiler written in Rust, backed by an arena allocator and a multiline `rustyline` REPL.
 
-## Overview
+## Quick start
 
-rucco is an experimental reader and compiler for a small subset of Common Lisp. Its REPL prints SECD-style instructions; it does not execute them.
+Install from crates.io (`v0.1.0`) and launch the interactive REPL:
 
-## Features
-
-- Interactive REPL with command history and multiline input
-- Arena-based memory management for efficient allocation
-- S-expression reader with support for integers, decimal floats, symbols, lists, dotted pairs, and semicolon line comments
-- Compiler support for numbers, `nil`, `t`, `quote` (including `'` shorthand), and two- or three-argument `if`
-
-## Installation
-
-### From Source
-
-```sh
-git clone https://github.com/conao3/rust-rucco.git
-cd rust-rucco
-cargo build --release
+```bash
+cargo install rucco
+rucco
 ```
 
-The compiled binary will be available at `target/release/rucco`.
+Type any supported expression to see its compiled SECD instruction list:
 
-## Usage
-
-Start the REPL:
-
-```sh
-cargo run
-```
-
-Or run the compiled binary:
-
-```sh
-./target/release/rucco
-```
-
-Enter one form at the `rucco>` prompt. An unfinished form continues on
-the next line at the `....>` prompt. Blank and comment-only submissions do
-not exit the REPL. Ctrl+C clears a pending form; Ctrl+C or Ctrl+D at the
-main prompt exits.
-
-```text
-rucco> (if t
-....>   '(a . b) ; then branch
-....>   nil)
+```lisp
+> (if t '(a . b) nil)
 ((ldc t) (sel ((ldc (a . b)) (join)) ((ldc nil) (join))) (stop))
+
+> '(1 2 3)
+((ldc (1 2 3)) (stop))
+
+> (if nil 42)
+((ldc nil) (sel ((ldc 42) (join)) ((ldc nil) (join))) (stop))
 ```
 
-You can also pipe input to the REPL. Piped input does not print prompts or
-access interactive history.
+Each entered expression is parsed into arena-allocated objects, compiled to SECD bytecode, and printed immediately for inspection.
 
-## Development
+## Language subset
 
-```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-```
+`rucco` currently implements a small core subset covering the reader and SECD code generator:
 
-## Project Structure
-
-```
-src/
-  main.rs       # REPL entry point
-  lib.rs        # Library exports
-  core.rs       # Read-compile-print implementation
-  reader.rs     # S-expression parser
-  compiler.rs   # Expression compiler
-  types/        # Type definitions
-    rucco_exp.rs    # Expression types (atoms, cons cells)
-    rucco_atom.rs   # Atomic types
-    rucco_arena.rs  # Arena allocator
-    rucco_err.rs    # Error types
-```
-
-## Requirements
-
-- A recent stable Rust toolchain (tested with Rust 1.100.1).
+| Category | Supported forms |
+| --- | --- |
+| Numbers | Integers and decimal floating-point literals |
+| Atoms | Symbols, `nil`, and `t` |
+| Compound data | Proper lists and dotted pairs `(a . b)` |
+| Comments | `;` line comments |
+| Special forms | `quote` (and `'` reader shorthand), 2-argument and 3-argument `if` |
+| REPL | Multiline editing and history via `rustyline` |
 
 ## License
 
-Apache-2.0
-
-## Author
-
-conao3
+Licensed under the [Apache License, Version 2.0](LICENSE).
+Copyright (c) conao3.
