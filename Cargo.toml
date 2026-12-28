@@ -11,5 +11,5 @@ repository = "https://github.com/conao3/rust-rucco"
 [dependencies]
 anyhow = "1.0.105"
 rustyline = "19.0.0"
-thiserror = "2.0.21"
+thiserror = "2.0.27"
 xdg = "3.0.0"
